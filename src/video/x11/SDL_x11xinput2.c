@@ -30,6 +30,9 @@
 #include "../../events/SDL_pen_c.h"
 #include "../../events/SDL_touch_c.h"
 
+// XI_BadDevice lives in XI.h, which XInput2.h does not include on every distribution.
+#include <X11/extensions/XI.h>
+
 #define MAX_AXIS 16
 
 #ifdef SDL_VIDEO_DRIVER_X11_XINPUT2
