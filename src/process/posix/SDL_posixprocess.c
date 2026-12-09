@@ -122,8 +122,31 @@ static bool GetStreamFD(SDL_PropertiesID props, const char *property, int *resul
     return true;
 }
 
-static bool AddFileDescriptorCloseActions(posix_spawn_file_actions_t *fa)
+static bool IsInheritedIO(SDL_ProcessIO option)
 {
+    return option != SDL_PROCESS_STDIO_NULL && option != SDL_PROCESS_STDIO_APP && option != SDL_PROCESS_STDIO_REDIRECT;
+}
+
+static bool AddFileDescriptorCloseActions(posix_spawnattr_t *attr, posix_spawn_file_actions_t *fa, const bool inherited[3])
+{
+#ifdef SDL_PLATFORM_APPLE
+    // Have the kernel close every descriptor the file actions don't set up, as part of the spawn.
+    // Probing them here races with other threads closing files, which fails posix_spawn() with EBADF,
+    // and costs an fcntl() per possible descriptor on every spawn.
+    short flags = 0;
+    if (posix_spawnattr_getflags(attr, &flags) != 0 ||
+        posix_spawnattr_setflags(attr, (short)(flags | POSIX_SPAWN_CLOEXEC_DEFAULT)) != 0) {
+        return SDL_SetError("posix_spawnattr_setflags failed: %s", strerror(errno));
+    }
+    for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; ++fd) {
+        if (inherited[fd] && fcntl(fd, F_GETFD) >= 0 && posix_spawn_file_actions_addinherit_np(fa, fd) != 0) {
+            return SDL_SetError("posix_spawn_file_actions_addinherit_np failed: %s", strerror(errno));
+        }
+    }
+    return true;
+#else
+    (void)attr;
+    (void)inherited;
     DIR *dir = opendir("/proc/self/fd");
     if (dir) {
         struct dirent *entry;
@@ -155,6 +178,7 @@ static bool AddFileDescriptorCloseActions(posix_spawn_file_actions_t *fa)
         }
     }
     return true;
+#endif
 }
 
 bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID props)
@@ -333,7 +357,12 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         }
     }
 
-    if (!AddFileDescriptorCloseActions(&fa)) {
+    const bool inherited[3] = {
+        IsInheritedIO(stdin_option),
+        IsInheritedIO(stdout_option),
+        !redirect_stderr && IsInheritedIO(stderr_option),
+    };
+    if (!AddFileDescriptorCloseActions(&attr, &fa, inherited)) {
         goto posix_spawn_fail_all;
     }
 
